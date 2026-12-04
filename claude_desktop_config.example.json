@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "brave-connector": {
+      "command": "C:\\path\\to\\brave-connector-mcp\\venv\\Scripts\\python.exe",
+      "args": ["C:\\path\\to\\brave-connector-mcp\\server.py"]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+# Copy to config.yaml and adjust. Every value is optional.
+
+# CDP endpoint of your browser (started with --remote-debugging-port=9222)
+cdp_url: "http://127.0.0.1:9222"
+
+# The server can only open, read, fill or close tabs on these domains (subdomains included)
+allowed_domains:
+  - linkedin.com
+  - indeed.com
+  - computrabajo.com
+  - workana.com
+  - upwork.com
+  - freelancer.com
+
+# Folders the server may attach files from (CVs, cover letters)
+attach_dirs:
+  - "~/Documents/CVs"
+
+# Random pause between actions, in seconds (human pace)
+delay_min: 1
+delay_max: 3
+
+# Maximum tabs the server keeps open at once (it closes the oldest)
+max_tabs: 3
+
+# SQLite file for the job tracker
+db_path: "data/jobs.db"
