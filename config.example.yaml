@@ -12,6 +12,17 @@ allowed_domains:
   - upwork.com
   - freelancer.com
 
+# Never opened, not even with a one time code
+blocked_domains:
+  - paypal.com
+  - stripe.com
+  - mercadopago.com
+  - accounts.google.com
+  - login.microsoftonline.com
+  - login.live.com
+  - appleid.apple.com
+  # add your bank here, e.g. mybank.com
+
 # Folders the server may attach files from (CVs, cover letters)
 attach_dirs:
   - "~/Documents/CVs"

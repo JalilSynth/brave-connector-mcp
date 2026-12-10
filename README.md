@@ -20,6 +20,8 @@ action is blocked **in code**, not just discouraged in a prompt.
 | Rule | Enforced by |
 |---|---|
 | Opens, reads, fills and closes tabs only on `allowed_domains` | every browser tool |
+| Any other site needs a one time code that only **you** receive | `browser_request_site` |
+| `blocked_domains` (banks, payments, identity providers) never open, not even with a code | every browser tool |
 | Tabs on other sites (mail, bank, chats) show only their domain | `browser_status` |
 | Never types into password fields; logins, CAPTCHAs and 2FA stay with you | `browser_fill` |
 | Files can only be attached from `attach_dirs` | `browser_attach` |
@@ -45,6 +47,31 @@ start yourself instead of launching a new one. Pages are read as text and form
 fields as a compact list (`f1`, `f2`...), which is far cheaper in tokens than
 screenshots.
 
+## Any site, with your authorization
+
+The allowed list covers job boards, but sometimes a company has its own careers
+portal. For those the server uses a one time code, delivered **out of band**:
+
+1. Claude calls `browser_request_site` with the domain and a one line reason.
+2. A 6 digit code reaches you on Telegram (or in a Windows message box if
+   Telegram is not configured). **The code is never returned to Claude**, so it
+   cannot authorize itself, and a malicious page cannot either.
+3. If you agree, type the code in the chat. Claude calls `browser_authorize_site`.
+4. The domain and its subdomains open for 2 hours by default (8 at most), or
+   until you revoke it.
+
+| Property | Value |
+|---|---|
+| Code lifetime | 5 minutes |
+| Attempts | 3, then the request is cancelled |
+| Stored | only a salted SHA-256 hash, never the code |
+| Grant lifetime | 120 min default, 480 max, in memory (a restart clears it) |
+| Audit log | `data/authorizations.log`: request, grant, wrong code, revoke (no codes) |
+| Never authorizable | `blocked_domains` in `config.yaml` |
+
+Every other guardrail still applies on authorized sites: no passwords, and
+submit buttons need your explicit yes.
+
 ## Tools
 
 **Browser**
@@ -60,6 +87,9 @@ screenshots.
 | `browser_click` | Click, with a lock on submit buttons |
 | `browser_screenshot` | Screenshot of a tab |
 | `browser_close` | Close one tab or every tab the server opened |
+| `browser_request_site` | Ask for access to a domain outside the list (sends you a code) |
+| `browser_authorize_site` | Unlock that domain with the code you typed in the chat |
+| `browser_revoke_site` | Remove a temporary authorization, or all of them |
 
 **Job tracker**
 
@@ -86,9 +116,12 @@ python -m venv venv
 venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 copy config.example.yaml config.yaml   # macOS/Linux: cp
+copy .env.example .env                 # optional, for Telegram codes
 ```
 
-1. Edit `config.yaml`: allowed domains and the folder with your CVs.
+1. Edit `config.yaml`: allowed and blocked domains (add your bank) and the folder
+   with your CVs. Optionally put a Telegram bot token and your chat id in `.env`
+   (create the bot with @BotFather, get your id from @userinfobot).
 2. Close every Brave window, then run `start-brave.bat` (or start your browser
    with `--remote-debugging-port=9222`). Check that
    `http://127.0.0.1:9222/json/version` answers.
@@ -96,6 +129,12 @@ copy config.example.yaml config.yaml   # macOS/Linux: cp
    `claude_desktop_config.example.json` (with your paths) into
    `%APPDATA%\Claude\claude_desktop_config.json`, then fully quit and reopen Claude.
 4. Ask Claude: *"Check browser_status."*
+
+## Tests
+
+```bash
+python -m unittest test_authorization
+```
 
 ## Security notes
 
