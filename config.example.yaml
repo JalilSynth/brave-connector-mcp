@@ -1,7 +1,13 @@
 # Copy to config.yaml and adjust. Every value is optional.
 
-# CDP endpoint of your browser (started with --remote-debugging-port=9222)
+# CDP endpoint of the connector browser
 cdp_url: "http://127.0.0.1:9222"
+
+# The server starts its own browser with a dedicated profile when the port does not answer.
+# Chromium 136+ ignores the debugging port on your default profile, so a separate one is required.
+auto_launch: true
+# browser_path: "C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe"
+# profile_dir: "~/AppData/Local/BraveConnector/profile"
 
 # The server can only open, read, fill or close tabs on these domains (subdomains included)
 allowed_domains:
@@ -31,8 +37,17 @@ attach_dirs:
 delay_min: 1
 delay_max: 3
 
-# Maximum tabs the server keeps open at once (it closes the oldest)
-max_tabs: 3
+# Several chats at once, and RAM
+max_tabs_per_chat: 3          # a chat's oldest tab closes when it opens one more
+max_tabs_total: 8             # across every chat sharing the browser
+release_tab_min: 20           # an idle tab loses its owner and, if the server opened it, closes
+close_browser_idle_min: 30    # close the whole connector browser after this idle time (0 = never)
 
-# SQLite file for the job tracker
+# Per-site pace: gap between page loads, daily load cap, warning after N submits.
+# Defaults exist for linkedin.com and indeed.com; "_" applies to every other site.
+pace:
+  linkedin.com: {gap_s: 8, loads_per_day: 250, submits_warn: 10}
+  _: {gap_s: 3, loads_per_day: 400, submits_warn: 0}
+
+# SQLite file for the job tracker (logs, tab registry and grants live in the same folder)
 db_path: "data/jobs.db"

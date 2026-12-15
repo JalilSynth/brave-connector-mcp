@@ -12,7 +12,7 @@ score them, and show you a ranking before you decide where to apply.
 
 Browser agents that drive a fresh, logged-out browser hit login walls, and
 agents that drive your real browser with no limits are scary. Brave Connector
-sits in between: it attaches to the browser you already use, but every risky
+sits in between: it drives a separate browser profile where you log in once, and every risky
 action is blocked **in code**, not just discouraged in a prompt.
 
 ## Guardrails
@@ -26,7 +26,10 @@ action is blocked **in code**, not just discouraged in a prompt.
 | Never types into password fields; logins, CAPTCHAs and 2FA stay with you | `browser_fill` |
 | Files can only be attached from `attach_dirs` | `browser_attach` |
 | Submit, Apply, Accept, Pay... buttons require `confirmed_by_user=True` | `browser_click` |
-| At most `max_tabs` tabs of its own, oldest closed first | `browser_open` |
+| Refuses to submit while an unreviewed pre-filled cover letter is on the form | `browser_click` |
+| At most `max_tabs_per_chat` tabs per chat and `max_tabs_total` overall | `browser_open` |
+| A chat cannot read, fill or close another chat's tabs | every tab tool |
+| Per-site pace: gap between page loads and a daily cap (LinkedIn, Indeed defaults) | `browser_open` |
 | Random delays between actions, human pace | all actions |
 
 `confirmed_by_user` is a contract with the model: it must only set it after you
@@ -38,12 +41,17 @@ say yes in the chat. Your MCP client's own tool approval prompts add a second la
 flowchart LR
     U[You] <-->|chat, approvals| C[Claude]
     C <-->|MCP stdio| S[Brave Connector]
-    S <-->|CDP :9222| B[Your Brave / Chromium]
+    S <-->|CDP :9222| B[Connector Brave profile]
+    S --> R[(tabs.json: owners)]
     S --> D[(SQLite job tracker)]
 ```
 
-The server uses Playwright's `connect_over_cdp`, so it controls the browser you
-start yourself instead of launching a new one. Pages are read as text and form
+The server uses Playwright's `connect_over_cdp` against a Brave started with a
+dedicated profile and the debugging port. If the port does not answer, the server
+starts that browser itself (`auto_launch`) and waits for it, so a closed browser is no
+longer a dead end. Every failure reaches the model with its cause, and
+`browser_diagnose` explains what is wrong (browser closed, port taken, profile open
+without the port, server code changed without a restart). Pages are read as text and form
 fields as a compact list (`f1`, `f2`...), which is far cheaper in tokens than
 screenshots.
 
@@ -65,12 +73,38 @@ portal. For those the server uses a one time code, delivered **out of band**:
 | Code lifetime | 5 minutes |
 | Attempts | 3, then the request is cancelled |
 | Stored | only a salted SHA-256 hash, never the code |
-| Grant lifetime | 120 min default, 480 max, in memory (a restart clears it) |
+| Grant lifetime | 120 min default, 480 max, shared by every chat through `data/grants.json` |
 | Audit log | `data/authorizations.log`: request, grant, wrong code, revoke (no codes) |
 | Never authorizable | `blocked_domains` in `config.yaml` |
 
 Every other guardrail still applies on authorized sites: no passwords, and
 submit buttons need your explicit yes.
+
+## Several chats at once
+
+Each MCP client process runs its own server, and they all share one browser. To
+keep parallel chats (or the threads a project splits into) from stepping on each
+other, and to keep RAM in check:
+
+- Every tab gets an owner, the server process plus the `chat` name the model
+  passes, stored in `data/tabs.json` with a lock file. Other chats get a clear
+  refusal instead of silently navigating someone else's tab.
+- Tabs have a stable 6 character id (`browser_open` returns it), because indexes
+  shift when other chats open or close tabs.
+- An owner that stops using a tab for `release_tab_min` minutes, or whose process
+  died, loses it; tabs the server opened are then closed.
+- `max_tabs_per_chat` and `max_tabs_total` cap memory, and the whole connector
+  browser closes after `close_browser_idle_min` idle minutes. It starts again on
+  the next call, with the same logins.
+- Site grants and per-site pace counters are shared too, so a code typed in one
+  chat works in all of them and parallel chats do not hammer LinkedIn together.
+
+## Handing over to you
+
+CAPTCHAs, passwords and 2FA codes stay with you. `browser_ask_human` reserves the
+tab (nobody closes it, the browser is not shut down), sends you a Telegram notice
+with the link and queues it in `browser_handoffs`. Once you say you are done, the
+model resolves it and carries on in the same tab.
 
 ## Tools
 
@@ -78,7 +112,8 @@ submit buttons need your explicit yes.
 
 | Tool | What it does |
 |---|---|
-| `browser_status` | Check the connection and list tabs |
+| `browser_status` | Check the connection (starts the browser if needed) and list tabs with id and owner |
+| `browser_diagnose` | Explain why the connector fails, without touching anything |
 | `browser_open` | Open a URL, optionally reusing a tab |
 | `browser_read` | Visible text of a tab |
 | `browser_fields` | Form fields and buttons with short refs |
@@ -86,7 +121,12 @@ submit buttons need your explicit yes.
 | `browser_attach` | Attach a CV or cover letter |
 | `browser_click` | Click, with a lock on submit buttons |
 | `browser_screenshot` | Screenshot of a tab |
-| `browser_close` | Close one tab or every tab the server opened |
+| `browser_close` | Close one of your tabs, or all of them |
+| `browser_quit` | Close your tabs and, optionally, the connector browser |
+| `browser_sessions` | Which allowed sites are logged in (cookie names only) |
+| `browser_ask_human` | Hand a tab to you for a CAPTCHA or login, with a Telegram notice |
+| `browser_handoffs` | List pending handoffs or mark one done |
+| `browser_sites` | Allowed, temporarily authorized and blocked domains |
 | `browser_request_site` | Ask for access to a domain outside the list (sends you a code) |
 | `browser_authorize_site` | Unlock that domain with the code you typed in the chat |
 | `browser_revoke_site` | Remove a temporary authorization, or all of them |
@@ -98,7 +138,7 @@ submit buttons need your explicit yes.
 | `job_save` | Save a posting card with a 0 to 100 fit score and a one line reason |
 | `job_ranking` | Compact ranking by score, per session or overall |
 | `job_detail` | Full card with URL, requirements and skill gaps |
-| `job_status` | `candidate`, `shortlisted`, `discarded` or `applied` |
+| `job_status` | `candidate`, `shortlisted`, `queued`, `discarded` or `applied` |
 
 A typical session: *"Explore data science roles on Indeed and LinkedIn, save 20
 cards and show me the top 5."* Then: *"Apply to 2 and 4."* The agent fills the
@@ -122,18 +162,18 @@ copy .env.example .env                 # optional, for Telegram codes
 1. Edit `config.yaml`: allowed and blocked domains (add your bank) and the folder
    with your CVs. Optionally put a Telegram bot token and your chat id in `.env`
    (create the bot with @BotFather, get your id from @userinfobot).
-2. Close every Brave window, then run `start-brave.bat` (or start your browser
-   with `--remote-debugging-port=9222`). Check that
-   `http://127.0.0.1:9222/json/version` answers.
+2. Nothing to start by hand: the first tool call opens a separate Brave with the
+   profile in `profile_dir` and the debugging port. Log in to your job boards once
+   in that window. (`start-brave.bat` does the same by hand.)
 3. Add the server to your client. For Claude Desktop on Windows, merge
    `claude_desktop_config.example.json` (with your paths) into
    `%APPDATA%\Claude\claude_desktop_config.json`, then fully quit and reopen Claude.
-4. Ask Claude: *"Check browser_status."*
+4. Ask Claude: *"Check browser_status."* If something fails: *"Run browser_diagnose."*
 
 ## Tests
 
 ```bash
-python -m unittest test_authorization
+python -m unittest test_authorization test_server
 ```
 
 ## Security notes
@@ -141,7 +181,7 @@ python -m unittest test_authorization
 - The debugging port gives full control of that browser profile to anything
   running on your machine. Only open it while you use the tool, and never expose
   it to your network.
-- Consider a separate browser profile with just your job board logins.
+- The connector uses its own browser profile: keep only your job board logins there.
 - Some job boards forbid automation in their terms. Keep a human pace and review
   every application; use is your responsibility.
 
