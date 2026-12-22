@@ -23,10 +23,11 @@ action is blocked **in code**, not just discouraged in a prompt.
 | Any other site needs a one time code that only **you** receive | `browser_request_site` |
 | `blocked_domains` (banks, payments, identity providers) never open, not even with a code | every browser tool |
 | Tabs on other sites (mail, bank, chats) show only their domain | `browser_status` |
-| Never types into password fields; logins, CAPTCHAs and 2FA stay with you | `browser_fill` |
+| Never types passwords, one time codes or card data; logins, CAPTCHAs and 2FA stay with you | `browser_fill`, `browser_key` |
+| Never reads CAPTCHA frames or frames of sites outside the list | every tab tool |
 | Files can only be attached from `attach_dirs` | `browser_attach` |
-| Submit, Apply, Accept, Pay... buttons require `confirmed_by_user=True` | `browser_click` |
-| Refuses to submit while an unreviewed pre-filled cover letter is on the form | `browser_click` |
+| Submit, Apply, Accept, Pay... buttons, and Enter inside a form, require `confirmed_by_user=True` | `browser_click`, `browser_click_text`, `browser_key` |
+| Refuses to submit while an unreviewed pre-filled cover letter is on the form | every tool that can submit |
 | At most `max_tabs_per_chat` tabs per chat and `max_tabs_total` overall | `browser_open` |
 | A chat cannot read, fill or close another chat's tabs | every tab tool |
 | Per-site pace: gap between page loads and a daily cap (LinkedIn, Indeed defaults) | `browser_open` |
@@ -42,6 +43,7 @@ flowchart LR
     U[You] <-->|chat, approvals| C[Claude]
     C <-->|MCP stdio| S[Brave Connector]
     S <-->|CDP :9222| B[Connector Brave profile]
+    S -->|page.js| B
     S --> R[(tabs.json: owners)]
     S --> D[(SQLite job tracker)]
 ```
@@ -51,9 +53,34 @@ dedicated profile and the debugging port. If the port does not answer, the serve
 starts that browser itself (`auto_launch`) and waits for it, so a closed browser is no
 longer a dead end. Every failure reaches the model with its cause, and
 `browser_diagnose` explains what is wrong (browser closed, port taken, profile open
-without the port, server code changed without a restart). Pages are read as text and form
-fields as a compact list (`f1`, `f2`...), which is far cheaper in tokens than
-screenshots.
+without the port, server code changed without a restart). On Windows the browser starts
+outside the server's process tree, so closing the MCP client does not kill it.
+
+Pages are read as text and form fields as a compact list (`f1`, `f2`...), which is far
+cheaper in tokens than screenshots.
+
+## Reading real forms
+
+Job boards rarely use plain HTML controls. `page.js` runs inside the page and deals with
+the patterns that made earlier versions miss things:
+
+- **Yes/No questions.** Radios drawn as 0x0 pixels, with an empty label and the answer in
+  a sibling element, are listed with their question and their option text.
+  `browser_fill` answers them with `"Yes"` or `"No"`.
+- **File uploads.** `browser_attach` takes the visible "Upload resume" button and finds
+  the hidden input behind it, or catches the file chooser if the input is created on
+  click. Then it checks the page: a rejected upload or a session that expired halfway is
+  reported as a failure, not as "attached".
+- **Widgets.** Open Shadow DOM, frames of allowed sites, elements that are clickable only
+  through JavaScript, and icon buttons with no text.
+- **Suggestion lists.** `browser_pick` types, waits for the list to settle and picks the
+  only match; with several candidates it returns them instead of guessing.
+- **Redraws.** A ref stays with its element. If the page rebuilds it, the server looks for
+  the only element with the same type, label and question.
+- **Side effects.** Filling a field reports the other fields the page changed on its own.
+
+Tried on real applications on LinkedIn and Indeed. Sites change their markup, so when
+something is missing, compare `browser_fields` with `browser_screenshot`.
 
 ## Any site, with your authorization
 
@@ -86,14 +113,17 @@ Each MCP client process runs its own server, and they all share one browser. To
 keep parallel chats (or the threads a project splits into) from stepping on each
 other, and to keep RAM in check:
 
-- Every tab gets an owner, the server process plus the `chat` name the model
-  passes, stored in `data/tabs.json` with a lock file. Other chats get a clear
-  refusal instead of silently navigating someone else's tab.
+- Every tab gets an owner, the `chat` name the model passes, stored in
+  `data/tabs.json` with a lock file. Other chats get a clear refusal instead of
+  silently navigating someone else's tab, and a chat gets its own tabs back after
+  the server restarts. Use a different name per chat.
+- Only one process starts the browser; the others wait for it.
 - Tabs have a stable 6 character id (`browser_open` returns it), because indexes
   shift when other chats open or close tabs.
-- An owner that stops using a tab for `release_tab_min` minutes, or whose process
-  died, loses it; tabs the server opened are then closed.
-- `max_tabs_per_chat` and `max_tabs_total` cap memory, and the whole connector
+- An owner that stops using a tab for `release_tab_min` minutes loses it; tabs the
+  server opened are then closed.
+- `max_tabs_per_chat` and `max_tabs_total` cap memory. A half filled form is never
+  closed to make room. Also, the whole connector
   browser closes after `close_browser_idle_min` idle minutes. It starts again on
   the next call, with the same logins.
 - Site grants and per-site pace counters are shared too, so a code typed in one
@@ -115,11 +145,16 @@ model resolves it and carries on in the same tab.
 | `browser_status` | Check the connection (starts the browser if needed) and list tabs with id and owner |
 | `browser_diagnose` | Explain why the connector fails, without touching anything |
 | `browser_open` | Open a URL, optionally reusing a tab |
-| `browser_read` | Visible text of a tab |
-| `browser_fields` | Form fields and buttons with short refs |
-| `browser_fill` | Type into a field or pick a dropdown option |
-| `browser_attach` | Attach a CV or cover letter |
-| `browser_click` | Click, with a lock on submit buttons |
+| `browser_read` | Visible text of a tab, optionally with the value of every field |
+| `browser_fields` | Form fields, buttons and links with short refs; can filter and paginate |
+| `browser_fill` | Type into a field, pick a dropdown option, answer a Yes/No question or set a checkbox |
+| `browser_pick` | Pick from a list that opens on typing or clicking (skills, city, calendar) |
+| `browser_attach` | Attach a CV or cover letter and check that the page took it |
+| `browser_click` | Click, with a lock on submit buttons; can return the next page's fields |
+| `browser_click_text` | Click by visible text, same lock |
+| `browser_key` | Press Enter, Tab, Escape or arrows, same lock |
+| `browser_scroll` | Scroll the page, a list or a dialog, or go straight to a text |
+| `browser_wait` | Wait for a text to appear or go away |
 | `browser_screenshot` | Screenshot of a tab |
 | `browser_close` | Close one of your tabs, or all of them |
 | `browser_quit` | Close your tabs and, optionally, the connector browser |
@@ -173,8 +208,13 @@ copy .env.example .env                 # optional, for Telegram codes
 ## Tests
 
 ```bash
-python -m unittest test_authorization test_server
+python -m unittest test_authorization test_server   # rules, no browser
+python test_browser.py                              # local pages in a throwaway browser
+python test_processes.py                            # several servers at once, and a killed client
 ```
+
+The last two open their own Brave on another port with a temporary profile, so they never
+touch the connector browser.
 
 ## Security notes
 

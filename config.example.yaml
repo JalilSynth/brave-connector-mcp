@@ -38,8 +38,8 @@ delay_min: 1
 delay_max: 3
 
 # Several chats at once, and RAM
-max_tabs_per_chat: 3          # a chat's oldest tab closes when it opens one more
-max_tabs_total: 8             # across every chat sharing the browser
+max_tabs_per_chat: 6          # its oldest tab closes when it opens one more (never a half filled form)
+max_tabs_total: 14            # across every chat sharing the browser
 release_tab_min: 20           # an idle tab loses its owner and, if the server opened it, closes
 close_browser_idle_min: 30    # close the whole connector browser after this idle time (0 = never)
 
